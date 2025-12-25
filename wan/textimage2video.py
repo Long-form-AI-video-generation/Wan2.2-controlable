@@ -164,7 +164,7 @@ class WanTI2V:
                  img=None,
                  size=(1280, 704),
                  max_area=704 * 1280,
-                 frame_num=81,
+                 frame_num=1,
                  shift=5.0,
                  sample_solver='unipc',
                  sampling_steps=50,
@@ -209,6 +209,8 @@ class WanTI2V:
                 - H: Frame height (from size)
                 - W: Frame width from size)
         """
+
+        
         # i2v
         if img is not None:
             return self.i2v(
@@ -363,7 +365,7 @@ class WanTI2V:
             if offload_model or self.init_on_cpu:
                 self.model.to(self.device)
                 torch.cuda.empty_cache()
-
+            print('here at t2v')
             for _, t in enumerate(tqdm(timesteps)):
                 latent_model_input = latents
                 timestep = [t]
@@ -459,6 +461,7 @@ class WanTI2V:
                 - W: Frame width (from max_area)
         """
         # preprocess
+        
         ih, iw = img.height, img.width
         dh, dw = self.patch_size[1] * self.vae_stride[1], self.patch_size[
             2] * self.vae_stride[2]
@@ -496,21 +499,28 @@ class WanTI2V:
         if n_prompt == "":
             n_prompt = self.sample_neg_prompt
 
-        # preprocess
-        if not self.t5_cpu:
-            self.text_encoder.model.to(self.device)
-            context = self.text_encoder([input_prompt], self.device)
-            context_null = self.text_encoder([n_prompt], self.device)
-            if offload_model:
-                self.text_encoder.model.cpu()
-        else:
-            context = self.text_encoder([input_prompt], torch.device('cpu'))
-            context_null = self.text_encoder([n_prompt], torch.device('cpu'))
-            context = [t.to(self.device) for t in context]
-            context_null = [t.to(self.device) for t in context_null]
+        print('text encoding start')
+        self.text_encoder.model.to(self.device)
+        context = self.text_encoder([input_prompt], self.device)
+        context_null = self.text_encoder([n_prompt], self.device)
+        if offload_model:
+            self.text_encoder.model.cpu()
+        print('text encoding end')
+        # # preprocess
+        # if not self.t5_cpu:
+        #     self.text_encoder.model.to(self.device)
+        #     context = self.text_encoder([input_prompt], self.device)
+        #     context_null = self.text_encoder([n_prompt], self.device)
+        #     if offload_model:
+        #         self.text_encoder.model.cpu()
+        # else:
+        #     context = self.text_encoder([input_prompt], torch.device('cpu'))
+        #     context_null = self.text_encoder([n_prompt], torch.device('cpu'))
+        #     context = [t.to(self.device) for t in context]
+        #     context_null = [t.to(self.device) for t in context_null]
 
         z = self.vae.encode([img])
-
+        print('vae encoding at the moment')
         @contextmanager
         def noop_no_sync():
             yield
@@ -563,8 +573,9 @@ class WanTI2V:
             if offload_model or self.init_on_cpu:
                 self.model.to(self.device)
                 torch.cuda.empty_cache()
-
+            print('here starting step loop')
             for _, t in enumerate(tqdm(timesteps)):
+            
                 latent_model_input = [latent.to(self.device)]
                 timestep = [t]
 
@@ -601,15 +612,56 @@ class WanTI2V:
                 del latent_model_input, timestep
 
             if offload_model:
-                self.model.cpu()
+                print('offloading')
+                self.model.to('cpu')
+    
+                # For distributed models, might need this
+                if hasattr(self.model, 'module'):
+                    self.model.module.to('cpu')
+                
+                # Synchronize and clear
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
+                
+                # Force garbage collection
+                import gc
+                gc.collect()
+                torch.cuda.empty_cache()  # Call twice for good measure
+                
+                print(f"GPU memory freed: {torch.cuda.memory_allocated(0) / 1024**3:.2f} GB")
+
+            del noise, latent
+            gc.collect()
+            torch.cuda.synchronize()
+            def print_local_gpu_vars():
+                import inspect
+                frame = inspect.currentframe()
+                local_vars = frame.f_back.f_locals
+                
+                print("\n=== Local GPU Variables ===")
+                for name, obj in local_vars.items():
+                    try:
+                        if torch.is_tensor(obj) and obj.is_cuda:
+                            size_mb = obj.element_size() * obj.nelement() / 1024**2
+                            print(f"{name:20s}: {size_mb:8.2f} MB | {obj.shape} | {obj.dtype}")
+                    except:
+                        pass
+
+            # In your i2v function, right before VAE decode:
+            
+            del noise_pred_cond, noise_pred_uncond, noise_pred, temp_x0, timesteps
+            del context, context_null  # These are probably still around too
+            gc.collect()
+            torch.cuda.empty_cache()
+            print_local_gpu_vars()
+            print('vae decoding')
+            
 
             if self.rank == 0:
                 videos = self.vae.decode(x0)
+                
 
-        del noise, latent, x0
-        del sample_scheduler
+        
         if offload_model:
             gc.collect()
             torch.cuda.synchronize()

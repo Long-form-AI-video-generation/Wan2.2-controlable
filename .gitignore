@@ -5,3 +5,23 @@ tmp_examples*
 new_checkpoint*
 batch_test*
 nohup*
+Wan2.2-TI2V-5B/
+animeshooter/
+# Images
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.bmp
+*.tiff
+*.webp
+*.svg
+
+# Videos
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.flv
+*.wmv
+*.webm
